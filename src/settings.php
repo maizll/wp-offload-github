@@ -92,7 +92,6 @@ function wogh_render_settings() {
     <div class="wrap">
         <h1>WP Offload GitHub <small style="font-weight:400;color:#888">v<?php echo esc_html(WOGH_VER) ?></small></h1>
         <p>媒体库上传自动转存到 GitHub 公开仓库（原图 + 全部缩略图），外链支持自定义 CDN 域名（Cloudflare Worker 反代）、jsDelivr、raw、本站代理。</p>
-        <p style="color:#666;font-size:12px">原版作者 <a href="https://github.com/joaogsleite/wp-offload-github" target="_blank">joaogsleite/wp-offload-github</a>（GPL2），本版为升级修复版。</p>
 
         <!-- 站点推广（可在 filters 中通过 wogh_ad 修改） -->
         <?php $ad = apply_filters('wogh_ad', array(

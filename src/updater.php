@@ -85,7 +85,7 @@ add_filter('plugins_api', function ($result, $action, $args) {
         'name'          => 'WP Offload GitHub',
         'slug'          => 'wp-offload-github',
         'version'       => $rel['version'],
-        'author'        => 'joaogsleite / YG',
+        'author'        => 'YG',
         'homepage'      => 'https://github.com/' . WOGH_UPDATE_REPO,
         'download_link' => $rel['zip'],
         'sections'      => array(
