@@ -1,0 +1,133 @@
+jQuery(function ($) {
+  'use strict';
+  var cfg = window.woghCfg || {};
+
+  /* 页面卸载标记：刷新/关闭页面会中断在途 AJAX，此时不再弹"网络错误" */
+  var unloading = false;
+  $(window).on('beforeunload pagehide', function () { unloading = true; });
+
+  function noty(msg, ok) {
+    $('<div>').css({
+      position: 'fixed', right: 20, bottom: 20, zIndex: 999999, padding: '12px 18px',
+      borderRadius: 8, color: '#fff', background: ok ? '#00a32a' : '#b32d2e',
+      boxShadow: '0 4px 12px rgba(0,0,0,.25)'
+    }).text(msg).appendTo('body').delay(3500).fadeOut(400, function () { $(this).remove(); });
+  }
+
+  /* 把 AJAX 失败翻译成可定位的信息，而不是笼统"网络错误" */
+  function errMsg(xhr, status, fallback) {
+    if (unloading || status === 'abort') return '';   // 刷新页面导致的中断，静默
+    if (xhr && xhr.responseJSON && xhr.responseJSON.data) {
+      var d = xhr.responseJSON.data;
+      return typeof d === 'string' ? d : JSON.stringify(d).slice(0, 200);
+    }
+    var code = xhr ? xhr.status : 0;
+    var body = xhr && xhr.responseText ? xhr.responseText.replace(/\s+/g, ' ').slice(0, 160) : '';
+    return (fallback || '请求失败') + '（' + status + '，HTTP ' + code + '）' + (body ? '：' + body : '');
+  }
+
+  function ajax(action, data) {
+    return $.ajax({
+      url: cfg.ajaxUrl, type: 'POST', dataType: 'json', timeout: 300000,
+      data: $.extend({ action: action, nonce: cfg.nonce }, data)
+    });
+  }
+
+  function logLine(line) {
+    var $log = $('#wogh-log').show();
+    $log.append(line + '\n');
+    $log.scrollTop($log[0].scrollHeight);
+  }
+
+  function refreshStatus() {
+    ajax('wogh_sync_status', {}).done(function (r) {
+      if (!r.success) return;
+      var d = r.data;
+      $('#wogh-status').text('共 ' + d.total + ' 张，已转存 ' + d.done + '，失败 ' + d.failed + '，后端 ' + d.backend);
+    }).fail(function () { /* 状态刷新失败不打扰 */ });
+  }
+  refreshStatus();
+
+  /* 测试连接 */
+  $('#wogh-test-conn').on('click', function () {
+    var $b = $(this), $r = $('#wogh-conn-result');
+    $b.prop('disabled', true); $r.css('color', '#666').text('测试中…');
+    ajax('wogh_test_conn', {}).done(function (res) {
+      $b.prop('disabled', false);
+      if (!res.success) { $r.css('color', '#b32d2e').text('❌ ' + (res.data || '失败')); return; }
+      $r.css('color', res.data.ok ? '#00a32a' : '#b32d2e').text((res.data.ok ? '✅ ' : '❌ ') + res.data.msg);
+    }).fail(function (xhr, status) {
+      $b.prop('disabled', false);
+      var m = errMsg(xhr, status, '连接测试失败');
+      if (m) $r.css('color', '#b32d2e').text('❌ ' + m);
+    });
+  });
+
+  /* 测试上传 */
+  $('#wogh-test-upload').on('click', function () {
+    var file = document.getElementById('wogh-test-file').files[0];
+    var $b = $(this), $r = $('#wogh-upload-result');
+    if (!file) { noty('先选一张图片', false); return; }
+    var fd = new FormData();
+    fd.append('action', 'wogh_upload_test');
+    fd.append('nonce', cfg.nonce);
+    fd.append('image_file', file);
+    $b.prop('disabled', true); $r.css('color', '#666').text('上传中…');
+    $.ajax({ url: cfg.ajaxUrl, type: 'POST', data: fd, processData: false, contentType: false, dataType: 'json', timeout: 180000 })
+      .done(function (res) {
+        $b.prop('disabled', false);
+        if (!res.success) { $r.css('color', '#b32d2e').text('❌ ' + (res.data || '失败')); return; }
+        $r.css('color', '#00a32a').html('✅ ' + res.data.note + '（HTTP ' + res.data.http + '）<br><a href="' + res.data.url + '" target="_blank">' + res.data.url + '</a>');
+        refreshStatus();
+      }).fail(function (xhr, status) {
+        $b.prop('disabled', false);
+        var m = errMsg(xhr, status, '上传请求失败');
+        if (m) $r.css('color', '#b32d2e').text('❌ ' + m);
+      });
+  });
+
+  /* 通用批处理循环：累计进度；中断/失败给出具体原因 */
+  function batchLoop(action, btn, doneText) {
+    var $b = $(btn), processed = 0, failed = 0;
+    $b.prop('disabled', true);
+    logLine('--- ' + doneText + ' ---');
+
+    function finish() { $b.prop('disabled', false); refreshStatus(); }
+
+    function step() {
+      if (unloading) { finish(); return; }
+      ajax(action, {}).done(function (r) {
+        if (!r.success) { noty(r.data || (doneText + '失败'), false); finish(); return; }
+        var d = r.data;
+        if (d.log && d.log.length) logLine(d.log.join('\n'));
+        if (typeof d.ok === 'number') processed += d.ok;
+        if (typeof d.fail === 'number') failed += d.fail;
+        if (typeof d.bad === 'number') processed += d.ok || 0;
+        $('#wogh-status').text(doneText + '中：成功 ' + processed + '，失败 ' + failed);
+        if (d.finished) {
+          finish();
+          noty(doneText + ' 完成（成功 ' + processed + '，失败 ' + failed + '）', true);
+        } else {
+          setTimeout(step, 50);
+        }
+      }).fail(function (xhr, status) {
+        finish();
+        var m = errMsg(xhr, status, doneText + '请求失败');
+        if (m) { logLine('✗ ' + m); noty(m, false); }
+      });
+    }
+    step();
+  }
+
+  $('#wogh-sync').on('click', function () { batchLoop('wogh_sync_batch', this, '批量转存'); });
+  $('#wogh-retry').on('click', function () { batchLoop('wogh_retry_failed', this, '重试失败'); });
+  $('#wogh-check').on('click', function () { batchLoop('wogh_check_links', this, '外链检测'); });
+
+  $('#wogh-clear').on('click', function () {
+    if (!confirm('清除后附件将重新视为未转存（GitHub 仓库文件不受影响）。确认？')) return;
+    ajax('wogh_clear_records', {}).done(function (r) {
+      if (r.success) { noty(r.data, true); refreshStatus(); }
+      else noty(r.data || '失败', false);
+    }).fail(function (xhr, status) { var m = errMsg(xhr, status, '清除失败'); if (m) noty(m, false); });
+  });
+});
