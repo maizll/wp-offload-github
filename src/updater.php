@@ -99,3 +99,34 @@ add_filter('plugins_api', function ($result, $action, $args) {
 add_action('upgrader_process_complete', function () {
     delete_transient('wogh_update_release');
 });
+
+
+/* ── AJAX：立即检查更新（清缓存 + 强制 wp_update_plugins）── */
+add_action('wp_ajax_wogh_check_update', function () {
+    check_ajax_referer('wogh_ajax', 'nonce');
+    if (!current_user_can('manage_options')) wp_send_json_error('权限不足');
+
+    delete_transient('wogh_update_release');
+    delete_site_transient('update_plugins');
+    if (!function_exists('wp_update_plugins')) {
+        $f = ABSPATH . 'wp-admin/includes/update.php';
+        if (file_exists($f)) require_once $f;
+    }
+    if (function_exists('wp_update_plugins')) wp_update_plugins();
+
+    $rel = wogh_update_release(true);
+    $new_version = '';
+    if (function_exists('get_site_transient')) {
+        $tr = get_site_transient('update_plugins');
+        $slug = plugin_basename(WOGH_MAIN_FILE);
+        if (is_object($tr) && isset($tr->response[$slug])) $new_version = $tr->response[$slug]->new_version ?? '';
+    }
+    wp_send_json_success(array(
+        'current'     => WOGH_VER,
+        'latest'      => $rel['version'] ?? '',
+        'has_update'  => $new_version !== '',
+        'new_version' => $new_version,
+        'release_url' => $rel['url'] ?? '',
+        'error'       => empty($rel) ? '无法获取 GitHub Release 信息（服务器到 api.github.com 网络问题或触发了 GitHub API 限流）' : '',
+    ));
+});

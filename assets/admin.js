@@ -63,6 +63,27 @@ jQuery(function ($) {
     });
   });
 
+  /* 立即检查更新 */
+  $('#wogh-check-update').on('click', function () {
+    var $b = $(this), $r = $('#wogh-update-result');
+    $b.prop('disabled', true); $r.css('color', '#666').text('检查中…');
+    ajax('wogh_check_update', {}).done(function (res) {
+      $b.prop('disabled', false);
+      if (!res.success) { $r.css('color', '#b32d2e').text('❌ ' + (res.data || '检查失败')); return; }
+      var d = res.data;
+      if (d.error) { $r.css('color', '#b32d2e').text('⚠️ ' + d.error); return; }
+      if (d.has_update) {
+        $r.css('color', '#00a32a').html('✅ 发现新版本 <b>v' + d.new_version + '</b> → 去 <a href="plugins.php">插件页</a> 点击「现在更新」');
+      } else {
+        $r.css('color', '#00a32a').text('✅ 已是最新版本（当前 ' + d.current + '，Release 最新 ' + d.latest + '）');
+      }
+    }).fail(function (xhr, status) {
+      $b.prop('disabled', false);
+      var m = errMsg(xhr, status, '检查更新请求失败');
+      if (m) $r.css('color', '#b32d2e').text('❌ ' + m);
+    });
+  });
+
   /* 测试上传 */
   $('#wogh-test-upload').on('click', function () {
     var file = document.getElementById('wogh-test-file').files[0];

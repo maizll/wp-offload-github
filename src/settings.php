@@ -159,6 +159,11 @@ function wogh_render_settings() {
             <button type="button" class="button" id="wogh-test-conn">测试 GitHub 连接</button>
             <span id="wogh-conn-result" style="margin-left:10px;font-size:12px"></span>
         </p>
+        <p>
+            当前版本 <b>v<?php echo esc_html(WOGH_VER); ?></b>
+            <button type="button" class="button" id="wogh-check-update">立即检查更新</button>
+            <span id="wogh-update-result" style="margin-left:10px;font-size:12px"></span>
+        </p>
 
         <h2>测试上传</h2>
         <p>
