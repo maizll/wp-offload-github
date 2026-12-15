@@ -74,3 +74,9 @@ wp-offload-github/
 ## v2.2.2 更新
 
 - 后台设置页移除原插件作者推广链接，界面仅保留本站推广位与作者信息 YG
+
+## v2.2.3 更新
+
+- **修复批量转存写入 base64 文本的严重 bug**：Git Data API `createTree` 的 `content` 字段只接受原始文本，改为先 `POST /git/blobs`（encoding=base64，GitHub 自动解码为二进制）再 `createTree` 引用 blob sha（WP 自带 Requests 并发创建 blob）
+- 外链统一：输出 URL 时按当前外链配置动态重建（jsDelivr/raw/自定义域名切换后旧附件自动跟着变）
+- 新增「统一为当前外链域名」按钮：把已发布文章内容里写死的旧 jsDelivr/raw 链接批量改写为当前域名

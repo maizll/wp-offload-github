@@ -123,6 +123,20 @@ jQuery(function ($) {
   $('#wogh-retry').on('click', function () { batchLoop('wogh_retry_failed', this, '重试失败'); });
   $('#wogh-check').on('click', function () { batchLoop('wogh_check_links', this, '外链检测'); });
 
+  $('#wogh-unify').on('click', function () {
+    var $b = $(this);
+    $b.prop('disabled', true);
+    ajax('wogh_unify_urls', {}).done(function (r) {
+      $b.prop('disabled', false);
+      if (r.success) { noty(r.data.message, true); logLine('✓ ' + r.data.message + '（' + r.data.base + '）'); }
+      else noty(r.data || '统一失败', false);
+    }).fail(function (xhr, status) {
+      $b.prop('disabled', false);
+      var m = errMsg(xhr, status, '统一外链失败');
+      if (m) noty(m, false);
+    });
+  });
+
   $('#wogh-clear').on('click', function () {
     if (!confirm('清除后附件将重新视为未转存（GitHub 仓库文件不受影响）。确认？')) return;
     ajax('wogh_clear_records', {}).done(function (r) {

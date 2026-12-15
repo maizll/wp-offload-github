@@ -128,6 +128,65 @@ function wogh_encode_branch($branch) {
     return implode('/', array_map('rawurlencode', explode('/', (string)$branch)));
 }
 
+
+/**
+ * 批量创建 Git blobs（base64 发送，GitHub 自动解码为二进制）。
+ * 优先用 WordPress 自带的 Requests 并发提交，没有则逐个调用。
+ * 返回 [rel => blob_sha] 或 WP_Error。
+ */
+function wogh_github_create_blobs($base_path, $rel_local, $conf) {
+    $headers = array(
+        'Authorization' => 'Bearer ' . $conf['token'],
+        'Accept'        => 'application/vnd.github+json',
+        'X-GitHub-Api-Version' => '2022-11-28',
+        'User-Agent'    => 'wogh-wp-plugin',
+        'Content-Type'  => 'application/json',
+    );
+
+    $cls = '';
+    if (class_exists('WpOrg\\Requests\\Requests')) $cls = 'WpOrg\\Requests\\Requests';
+    elseif (class_exists('Requests')) $cls = 'Requests';
+
+    if ($cls !== '') {
+        $reqs = array();
+        foreach ($rel_local as $rel => $lp) {
+            $bytes = @file_get_contents($lp);
+            if ($bytes === false) return new WP_Error('wogh_read', '读取文件失败');
+            $reqs[$rel] = array(
+                'url'     => 'https://api.github.com' . $base_path . '/git/blobs',
+                'type'    => 'POST',
+                'headers' => $headers,
+                'data'    => wp_json_encode(array('content' => base64_encode($bytes), 'encoding' => 'base64')),
+            );
+        }
+        $responses = call_user_func(array($cls, 'request_multiple'), $reqs, array('timeout' => 60));
+        $out = array();
+        foreach ($responses as $rel => $resp) {
+            if (is_wp_error($resp)) return $resp;
+            $code = (int) $resp->status_code;
+            if ($code !== 201) return new WP_Error('wogh_blob', 'blob 创建失败 HTTP ' . $code . ': ' . substr($resp->body, 0, 200));
+            $sha = json_decode($resp->body, true)['sha'] ?? '';
+            if ($sha === '') return new WP_Error('wogh_blob', 'blob 未返回 sha');
+            $out[$rel] = $sha;
+        }
+        return $out;
+    }
+
+    // 逐个回退
+    $out = array();
+    foreach ($rel_local as $rel => $lp) {
+        $bytes = @file_get_contents($lp);
+        if ($bytes === false) return new WP_Error('wogh_read', '读取文件失败');
+        $r = wogh_github_api('POST', $base_path . '/git/blobs', array('content' => base64_encode($bytes), 'encoding' => 'base64'));
+        if (is_wp_error($r)) return $r;
+        if ($r['code'] !== 201) return new WP_Error('wogh_blob', 'blob 创建失败 HTTP ' . $r['code'] . ': ' . substr($r['body'], 0, 200));
+        $sha = json_decode($r['body'], true)['sha'] ?? '';
+        if ($sha === '') return new WP_Error('wogh_blob', 'blob 未返回 sha');
+        $out[$rel] = $sha;
+    }
+    return $out;
+}
+
 /**
  * 批量上传多个本地文件到仓库：
  *   - 多个文件 → Git Data API 一次提交（GET ref → GET commit → POST tree → POST commit → PATCH ref），
@@ -175,13 +234,18 @@ function wogh_github_upload_batch(array $local_paths) {
             $base_tree = $cm_data['tree']['sha'] ?? '';
             if ($base_tree === '') break;
 
+            // ⚠️ 二进制文件必须先建 blob（GitHub 解码 base64），
+            // createTree 的 content 字段只接受原始文本，不能直接塞 base64
+            $blobs = wogh_github_create_blobs($base_path, $rel_local, $conf);
+            if (is_wp_error($blobs)) break;
+
             $tree_entries = array();
             foreach ($rel_local as $rel => $lp) {
                 $tree_entries[] = array(
-                    'path'    => $rel,
-                    'mode'    => '100644',
-                    'type'    => 'blob',
-                    'content' => base64_encode(file_get_contents($lp)),
+                    'path' => $rel,
+                    'mode' => '100644',
+                    'type' => 'blob',
+                    'sha'  => $blobs[$rel],
                 );
             }
             $tree = wogh_github_api('POST', $base_path . '/git/trees', array(
@@ -229,4 +293,45 @@ function wogh_github_upload_batch(array $local_paths) {
         elseif (!isset($res['fail'][$lp])) $res['fail'][$lp] = new WP_Error('wogh_batch', '上传未返回结果');
     }
     return $res;
+}
+
+/** 从任意已存的外链 URL 反解出仓库内相对路径（用于切换 CDN 域名后重建链接） */
+function wogh_repo_path_from_url($url) {
+    $url = (string)$url;
+    if ($url === '') return '';
+    $conf = wogh_conf();
+    $o = preg_quote($conf['owner'], '#');
+    $r = preg_quote($conf['repo'], '#');
+    $b = preg_quote($conf['branch'], '#');
+    // jsDelivr: https://cdn.jsdelivr.net/gh/owner/repo@branch/path
+    if (preg_match('#cdn\.jsdelivr\.net/gh/' . $o . '/' . $r . '@[^/]+/(.+)$#i', $url, $m)) return ltrim($m[1], '/');
+    // raw.githubusercontent: https://raw.githubusercontent.com/owner/repo/branch/path
+    if (preg_match('#raw\.githubusercontent\.com/' . $o . '/' . $r . '/' . $b . '/(.+)$#i', $url, $m)) return ltrim($m[1], '/');
+    // 旧自定义域名 / 任意域名：取 path 中 prefix 之后的部分
+    $path = parse_url($url, PHP_URL_PATH);
+    if (is_string($path) && $path !== '') {
+        $prefix = '/' . trim($conf['prefix'], '/') . '/';
+        $pos = strpos($path, $prefix);
+        if ($pos !== false) return ltrim(substr($path, $pos + 1), '/');
+        return '';
+    }
+    return '';
+}
+
+/** 按当前外链配置重建 URL；无法识别返回原值 */
+function wogh_rebuild_url($url) {
+    if ($url === '') return $url;
+    if (wogh_conf()['cdn'] === 'proxy') return $url;   // 代理模式由调用方处理
+    $rel = wogh_repo_path_from_url($url);
+    if ($rel === '') return $url;
+    $new = wogh_public_url($rel);
+    return $new !== '' ? $new : $url;
+}
+
+/** 当前外链方式对应的 URL 前缀（用于批量改写文章内容里的旧链接） */
+function wogh_cdn_base() {
+    $conf = wogh_conf();
+    if ($conf['cdn'] === 'custom' && $conf['domain'] !== '') return $conf['domain'] . '/';
+    if ($conf['cdn'] === 'raw') return 'https://raw.githubusercontent.com/' . $conf['owner'] . '/' . $conf['repo'] . '/' . $conf['branch'] . '/';
+    return 'https://cdn.jsdelivr.net/gh/' . $conf['owner'] . '/' . $conf['repo'] . '@' . $conf['branch'] . '/';
 }

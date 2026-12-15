@@ -277,8 +277,51 @@ function wogh_final_url($id, $size = 'full') {
         if ($size !== 'full') $args['size'] = $size;
         return add_query_arg($args, home_url('/'));
     }
-    return $url;
+    // 按当前外链配置重建（切换域名/jsDelivr/raw 后旧附件 URL 自动统一）
+    $rebuilt = wogh_rebuild_url($url);
+    return $rebuilt !== '' ? $rebuilt : $url;
 }
+
+/**
+ * 统一外链域名：把文章内容里写死的旧域名 URL（jsDelivr / raw / github raw 形式）
+ * 批量替换为当前外链方式的 base。返回改写对数说明。
+ */
+function wogh_unify_content_urls() {
+    $conf = wogh_conf();
+    if ($conf['cdn'] === 'proxy') return new WP_Error('wogh_proxy', '当前是本站代理模式，外链本就统一走本站，无需改写');
+
+    global $wpdb;
+    $new = wogh_cdn_base();
+    $old_bases = array(
+        'https://cdn.jsdelivr.net/gh/' . $conf['owner'] . '/' . $conf['repo'] . '@' . $conf['branch'] . '/',
+        'https://raw.githubusercontent.com/' . $conf['owner'] . '/' . $conf['repo'] . '/' . $conf['branch'] . '/',
+        'https://github.com/' . $conf['owner'] . '/' . $conf['repo'] . '/raw/' . $conf['branch'] . '/',
+    );
+    $total = 0;
+    foreach (array_unique($old_bases) as $old) {
+        if ($old === $new) continue;
+        $n = $wpdb->query($wpdb->prepare(
+            "UPDATE {$wpdb->posts} SET post_content = REPLACE(post_content, %s, %s)
+             WHERE post_content LIKE %s AND post_status NOT IN ('inherit','auto-draft','trash')",
+            $old, $new, '%' . $wpdb->esc_like($old) . '%'
+        ));
+        $total += (int)$n;
+    }
+    wogh_log("统一外链域名 → {$new}，改写 {$total} 篇文章");
+    return $total;
+}
+
+add_action('wp_ajax_wogh_unify_urls', function () {
+    check_ajax_referer('wogh_ajax', 'nonce');
+    if (!current_user_can('manage_options')) wp_send_json_error('权限不足');
+    $r = wogh_unify_content_urls();
+    if (is_wp_error($r)) wp_send_json_error($r->get_error_message());
+    wp_send_json_success(array(
+        'message' => "已统一为当前外链域名，改写 {$r} 篇文章内容（附件 URL 输出本来就按当前域名动态生成）",
+        'urls' => $r,
+        'base' => wogh_cdn_base(),
+    ));
+});
 
 add_filter('wp_get_attachment_url', function ($url, $id) {
     if (!get_post_meta($id, WOGH_META, true)) return $url;
