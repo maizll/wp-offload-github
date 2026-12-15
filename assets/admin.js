@@ -43,7 +43,7 @@ jQuery(function ($) {
     ajax('wogh_sync_status', {}).done(function (r) {
       if (!r.success) return;
       var d = r.data;
-      $('#wogh-status').text('共 ' + d.total + ' 张，已转存 ' + d.done + '，失败 ' + d.failed + '，后端 ' + d.backend);
+      $('#wogh-status').text('共 ' + d.total + ' 张，已转存 ' + d.done + '，可重试失败 ' + d.failed + '，已跳过(缺文件等) ' + (d.skipped || 0) + '，后端 ' + d.backend);
     }).fail(function () { /* 状态刷新失败不打扰 */ });
   }
   refreshStatus();

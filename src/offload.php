@@ -33,6 +33,44 @@ function wogh_lock() {
 }
 function wogh_unlock() { delete_transient(WOGH_LOCK); }
 
+const WOGH_FAIL_MAX = 3;    // 可重试失败最多尝试次数
+const WOGH_FAIL_SKIP = 99;  // 永久跳过（本地文件不存在 / 非图片 / 重试超限）
+
+/** 归一化失败计数：旧版本存的时间戳一律按 1 次计 */
+function wogh_fail_attempts($id) {
+    $v = get_post_meta($id, WOGH_FAILED, true);
+    if ($v === '' || $v === false) return 0;
+    if ((int)$v === WOGH_FAIL_SKIP) return WOGH_FAIL_SKIP;
+    $n = (int)$v;
+    return ($n >= 1 && $n <= WOGH_FAIL_MAX) ? $n : 1;
+}
+
+/** 记录失败：$permanent=true 直接永久跳过；否则尝试次数 +1，达到上限也转永久跳过 */
+function wogh_mark_failed($id, $permanent = false) {
+    if ($permanent) {
+        update_post_meta($id, WOGH_FAILED, WOGH_FAIL_SKIP);
+        return WOGH_FAIL_SKIP;
+    }
+    $n = wogh_fail_attempts($id);
+    if ($n === WOGH_FAIL_SKIP) return WOGH_FAIL_SKIP;
+    $n++;
+    if ($n > WOGH_FAIL_MAX) { update_post_meta($id, WOGH_FAILED, WOGH_FAIL_SKIP); return WOGH_FAIL_SKIP; }
+    update_post_meta($id, WOGH_FAILED, $n);
+    return $n;
+}
+
+/** 一次性迁移旧的失败时间戳 → 尝试次数 1 */
+function wogh_migrate_failed_meta() {
+    if (get_option('wogh_fail_migrated', '0') === '1') return;
+    global $wpdb;
+    $wpdb->query($wpdb->prepare(
+        "UPDATE {$wpdb->postmeta} SET meta_value = '1' WHERE meta_key = %s AND CAST(meta_value AS UNSIGNED) > %d AND meta_value <> '99'",
+        WOGH_FAILED, WOGH_FAIL_MAX
+    ));
+    update_option('wogh_fail_migrated', '1', false);
+}
+add_action('admin_init', 'wogh_migrate_failed_meta');
+
 function wogh_last_error($error = null, $id = null) {
     if ($error === null) return get_option('wogh_last_error', null);
     if ($error === '') { delete_option('wogh_last_error'); return; }
@@ -93,14 +131,15 @@ function wogh_offload_ids(array $ids) {
 
             $mime = get_post_mime_type($id);
             if (strpos((string)$mime, 'image/') !== 0) {
+                wogh_mark_failed($id, true);
                 $results[$id] = new WP_Error('wogh_mime', '非图片类型: ' . $mime);
                 continue;
             }
             $col = wogh_collect_files($id);
             if (is_wp_error($col)) {
-                update_post_meta($id, WOGH_FAILED, time());
+                wogh_mark_failed($id, true);   // 本地文件不存在 / 非图片 → 永久跳过，不再反复尝试
                 wogh_last_error($col, $id);
-                wogh_log("附件 #{$id} 转存失败: " . $col->get_error_message());
+                wogh_log("附件 #{$id} 已跳过: " . $col->get_error_message());
                 $results[$id] = $col;
                 continue;
             }
@@ -128,9 +167,10 @@ function wogh_offload_ids(array $ids) {
                 }
 
                 if ($full_err) {
-                    update_post_meta($id, WOGH_FAILED, time());
+                    $n = wogh_mark_failed($id);
                     wogh_last_error($full_err, $id);
-                    wogh_log("附件 #{$id} 转存失败: " . $full_err->get_error_message());
+                    $tail = ($n === WOGH_FAIL_SKIP) ? '（已达最大重试次数，永久跳过）' : "（第 {$n} 次）";
+                    wogh_log("附件 #{$id} 转存失败{$tail}: " . $full_err->get_error_message());
                     $results[$id] = $full_err;
                     continue;
                 }
@@ -295,12 +335,13 @@ add_action('wp_ajax_wogh_sync_status', function () {
     check_ajax_referer('wogh_ajax', 'nonce');
     if (!current_user_can('manage_options')) wp_send_json_error('权限不足');
     $base = array('post_type' => 'attachment', 'post_mime_type' => 'image', 'fields' => 'ids', 'numberposts' => -1);
-    $total  = count(get_posts($base));
-    $done   = count(get_posts($base + array('meta_key' => WOGH_META, 'meta_compare' => 'EXISTS')));
-    $failed = count(get_posts($base + array('meta_key' => WOGH_FAILED, 'meta_compare' => 'EXISTS')));
+    $total   = count(get_posts($base));
+    $done    = count(get_posts($base + array('meta_key' => WOGH_META, 'meta_compare' => 'EXISTS')));
+    $failed  = count(get_posts($base + array('meta_key' => WOGH_FAILED, 'meta_value' => WOGH_FAIL_SKIP, 'meta_compare' => '!=', 'meta_type' => 'NUMERIC')));
+    $skipped = count(get_posts($base + array('meta_key' => WOGH_FAILED, 'meta_value' => WOGH_FAIL_SKIP, 'meta_compare' => '=', 'meta_type' => 'NUMERIC')));
     $logs = get_option('wogh_logs', array());
     wp_send_json_success(array(
-        'total' => $total, 'done' => $done, 'failed' => $failed,
+        'total' => $total, 'done' => $done, 'failed' => $failed, 'skipped' => $skipped,
         'backend' => wogh_conf()['cdn'],
         'ready' => wogh_is_on() && wogh_is_configured(),
         'last_error' => wogh_last_error(),
@@ -314,7 +355,12 @@ add_action('wp_ajax_wogh_sync_batch', function () {
     if (function_exists('set_time_limit')) @set_time_limit(0);
     $ids = get_posts(array(
         'post_type' => 'attachment', 'post_mime_type' => 'image', 'fields' => 'ids', 'numberposts' => 12,
-        'meta_key' => WOGH_META, 'meta_compare' => 'NOT EXISTS', 'orderby' => 'ID', 'order' => 'ASC',
+        'meta_query' => array(
+            'relation' => 'AND',
+            array('key' => WOGH_META,   'compare' => 'NOT EXISTS'),
+            array('key' => WOGH_FAILED, 'compare' => 'NOT EXISTS'),
+        ),
+        'orderby' => 'ID', 'order' => 'ASC',
     ));
     if (!$ids) wp_send_json_success(array('finished' => true, 'ok' => 0, 'fail' => 0, 'log' => array('全部处理完毕')));
     $ok = 0; $fail = 0; $log = array();
@@ -331,13 +377,20 @@ add_action('wp_ajax_wogh_retry_failed', function () {
     if (function_exists('set_time_limit')) @set_time_limit(0);
     $ids = get_posts(array(
         'post_type' => 'attachment', 'post_mime_type' => 'image', 'fields' => 'ids', 'numberposts' => 12,
-        'meta_key' => WOGH_FAILED, 'meta_compare' => 'EXISTS',
+        'meta_key' => WOGH_FAILED, 'meta_value' => WOGH_FAIL_MAX, 'meta_compare' => '<', 'meta_type' => 'NUMERIC',
+        'orderby' => 'ID', 'order' => 'ASC',
     ));
-    if (!$ids) wp_send_json_success(array('finished' => true, 'log' => array('没有失败任务')));
-    foreach ($ids as $id) delete_post_meta($id, WOGH_FAILED);
+    if (!$ids) wp_send_json_success(array('finished' => true, 'log' => array('没有可重试的失败任务')));
     $log = array();
     foreach (wogh_offload_ids($ids) as $id => $r) {
-        $log[] = is_wp_error($r) ? "#{$id} 仍失败: " . $r->get_error_message() : "#{$id} ✓ {$r}";
+        if (is_wp_error($r)) {
+            $n = wogh_fail_attempts($id);
+            $log[] = ($n === WOGH_FAIL_SKIP)
+                ? "#{$id} 仍失败且已达上限，永久跳过: " . $r->get_error_message()
+                : "#{$id} 仍失败（第 {$n} 次）: " . $r->get_error_message();
+        } else {
+            $log[] = "#{$id} ✓ {$r}";
+        }
     }
     wp_send_json_success(array('finished' => false, 'log' => $log));
 });
@@ -347,6 +400,7 @@ add_action('wp_ajax_wogh_clear_records', function () {
     if (!current_user_can('manage_options')) wp_send_json_error('权限不足');
     global $wpdb;
     $n = $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE meta_key IN (%s,%s,%s)", WOGH_META, WOGH_SIZES, WOGH_FAILED));
+    delete_option('wogh_fail_migrated');
     wp_send_json_success("已清除 {$n} 条转存记录（GitHub 仓库文件不受影响）");
 });
 
@@ -364,7 +418,7 @@ add_action('wp_ajax_wogh_check_links', function () {
         $r = wp_remote_head($url, array('timeout' => 15, 'redirection' => 5, 'user-agent' => 'wogh-wp-plugin'));
         $code = is_wp_error($r) ? 0 : (int) wp_remote_retrieve_response_code($r);
         if ($code >= 200 && $code < 400) { $ok++; $log[] = "#{$id} ✓ HTTP {$code}"; }
-        else { $bad++; update_post_meta($id, WOGH_FAILED, time()); $log[] = "#{$id} ✗ HTTP {$code}（已标记失败，可一键重试）"; }
+        else { $bad++; wogh_mark_failed($id); $log[] = "#{$id} ✗ HTTP {$code}（已标记失败，可一键重试）"; }
     }
     wp_send_json_success(array('finished' => false, 'ok' => $ok, 'bad' => $bad, 'log' => $log));
 });
