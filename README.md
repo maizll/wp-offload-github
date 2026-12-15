@@ -80,3 +80,9 @@ wp-offload-github/
 - **修复批量转存写入 base64 文本的严重 bug**：Git Data API `createTree` 的 `content` 字段只接受原始文本，改为先 `POST /git/blobs`（encoding=base64，GitHub 自动解码为二进制）再 `createTree` 引用 blob sha（WP 自带 Requests 并发创建 blob）
 - 外链统一：输出 URL 时按当前外链配置动态重建（jsDelivr/raw/自定义域名切换后旧附件自动跟着变）
 - 新增「统一为当前外链域名」按钮：把已发布文章内容里写死的旧 jsDelivr/raw 链接批量改写为当前域名
+
+## v2.2.4 更新
+
+- **后台任务**：批量转存/重试失败改为服务端 WP-Cron 链式任务，点一次后关闭浏览器、电脑都不影响，服务器自己跑完；设置页可查看进度与取消
+- **统一外链扩展到主题图片**：「统一外链（文章 + 主题/分类图片）」现在同时改写文章内容、主题/插件 options（zibll_options、theme_mods、小工具等，序列化安全）、postmeta（分类/封面/页面构建器）、termmeta；旧 jsDelivr/raw 域名和本地 uploads 地址都会替换为当前 CDN 域名
+- 新增 cron 兜底看门狗（5 分钟）防链中途中断

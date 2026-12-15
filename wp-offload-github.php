@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WP Offload GitHub
  * Description: Offload WordPress Media Library attachments to a GitHub repository and serve them from GitHub/jsDelivr/custom CDN domain (Cloudflare Worker). Upgraded: admin settings, original + all generated thumbnails, URL rewriting, batch offload, retry queue, safe local cleanup.
- * Version: 2.2.3
+ * Version: 2.2.4
  * Author: YG
  * (GPL2 derivative of wp-offload-github)
  * License: GPL2
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('WOGH_VER', '2.2.3');
+define('WOGH_VER', '2.2.4');
 define('WOGH_MAIN_FILE', __FILE__);
 define('WOGH_DIR', plugin_dir_path(__FILE__));
 define('WOGH_URL', plugin_dir_url(__FILE__));
@@ -59,3 +59,9 @@ function wogh_is_configured() {
     $c = wogh_conf();
     return $c['owner'] !== '' && $c['repo'] !== '' && $c['token'] !== '';
 }
+
+register_deactivation_hook(__FILE__, function () {
+    wp_clear_scheduled_hook('wogh_bg_event');
+    wp_clear_scheduled_hook('wogh_bg_watchdog');
+    delete_option('wogh_bg_job');
+});

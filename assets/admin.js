@@ -119,9 +119,56 @@ jQuery(function ($) {
     step();
   }
 
-  $('#wogh-sync').on('click', function () { batchLoop('wogh_sync_batch', this, '批量转存'); });
-  $('#wogh-retry').on('click', function () { batchLoop('wogh_retry_failed', this, '重试失败'); });
+  /* ── 批量转存 / 重试失败：交给服务器后台任务（WP-Cron 链），关闭浏览器也会继续 ── */
+  var bgTimer = null;
+
+  function renderJob(job) {
+    if (!job) return;
+    if (job.done) {
+      $('#wogh-status').text(job.cancelled ? '后台任务已取消' : '后台任务完成：' + (job.message || ''));
+    } else {
+      $('#wogh-status').text('⏳ 后台任务运行中（可关闭页面，服务器会继续）：已处理 ' + (job.processed || 0) + '，失败 ' + (job.failed || 0));
+    }
+  }
+
+  function pollBg() {
+    ajax('wogh_bg_status', {}).done(function (r) {
+      if (!r.success) return;
+      var job = r.data.job;
+      renderJob(job);
+      if (r.data.running) {
+        if (!bgTimer) bgTimer = setInterval(pollBg, 2500);
+      } else if (bgTimer) {
+        clearInterval(bgTimer); bgTimer = null;
+        refreshStatus();
+        if (job && !job.cancelled) noty(job.message || '后台任务完成', true);
+      }
+    });
+  }
+
+  function startBg(task, btn) {
+    var $b = $(btn);
+    $b.prop('disabled', true);
+    ajax('wogh_bg_start', { task: task }).done(function (r) {
+      $b.prop('disabled', false);
+      if (!r.success) { noty(r.data || '启动失败', false); return; }
+      logLine('--- 后台任务已启动（关闭浏览器不影响），可继续工作 ---');
+      renderJob(r.data.job);
+      if (!bgTimer) bgTimer = setInterval(pollBg, 2500);
+    }).fail(function (xhr, status) {
+      $b.prop('disabled', false);
+      var m = errMsg(xhr, status, '启动后台任务失败');
+      if (m) noty(m, false);
+    });
+  }
+
+  $('#wogh-sync').on('click', function () { startBg('sync', this); });
+  $('#wogh-retry').on('click', function () { startBg('retry', this); });
   $('#wogh-check').on('click', function () { batchLoop('wogh_check_links', this, '外链检测'); });
+  $('#wogh-cancel-bg').on('click', function () { ajax('wogh_bg_cancel', {}).done(function (r) { if (r.success) noty(r.data.message, true); }); });
+
+  // 打开页面时如果已有后台任务在跑，自动接着显示进度
+  pollBg();
 
   $('#wogh-unify').on('click', function () {
     var $b = $(this);

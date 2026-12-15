@@ -172,7 +172,8 @@ function wogh_render_settings() {
             <button type="button" class="button button-primary" id="wogh-sync">批量转存未转存图片</button>
             <button type="button" class="button" id="wogh-retry">重试失败任务</button>
             <button type="button" class="button" id="wogh-check">外链健康检测</button>
-            <button type="button" class="button" id="wogh-unify">统一为当前外链域名</button>
+            <button type="button" class="button" id="wogh-unify">统一外链（文章 + 主题/分类图片）</button>
+            <button type="button" class="button" id="wogh-cancel-bg">取消后台任务</button>
             <button type="button" class="button" id="wogh-clear">清除转存记录</button>
             <span id="wogh-status" style="margin-left:10px;color:#666"></span>
         </p>
